@@ -1,6 +1,7 @@
 embree_lib = 'embree3'
-embree_lib_dir = '/home/sean/Project/lxrt/vulkan-sim-root/embree-3.13.4.x86_64.linux/lib'
-embree_header_dir = '/home/sean/Project/lxrt/vulkan-sim-root/embree-3.13.4.x86_64.linux/include'
+embree_root_dir = '/home/chenzhuoxun/Project/gpu_rt_prj_root/vulkan-sim-root/embree-3.13.4.x86_64.linux'
+embree_lib_dir = embree_root_dir + '/lib'
+embree_header_dir = embree_root_dir + '/include'
 dep_embree = declare_dependency(
     link_args : ['-L' + embree_lib_dir, '-l' + embree_lib],
     include_directories : include_directories(embree_header_dir))

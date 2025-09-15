@@ -23,10 +23,18 @@ static void translate_nir_to_ptx(nir_shader *shader, char* shaderPath)
 {
    FILE *pFile;
    char *mesa_root = getenv("MESA_ROOT");
-   char *filePath = "gpgpusimShaders/";
+   char filePath[100];
    char fileName[50];
    char *label; // in case there are multiple variants of the same shader
    char *extension = ".ptx";
+   
+   // Add environment variable suffix to prevent multiprocess conflicts
+   const char* suffix = getenv("VK_SIM_TMP_SUFFIX");
+   if (suffix) {
+      snprintf(filePath, sizeof(filePath), "gpgpusimShaders_%s/", suffix);
+   } else {
+      snprintf(filePath, sizeof(filePath), "gpgpusimShaders/");
+   }
    
    label = shader->info.label;
    if (!label){
@@ -80,7 +88,15 @@ static void translate_nir_to_ptx(nir_shader *shader, char* shaderPath)
 static void run_rt_translation_passes()
 {
    char *mesa_root = getenv("MESA_ROOT");
-   char *filePath = "gpgpusimShaders/";
+   char filePath[100];
+   
+   // Add environment variable suffix to prevent multiprocess conflicts
+   const char* suffix = getenv("VK_SIM_TMP_SUFFIX");
+   if (suffix) {
+      snprintf(filePath, sizeof(filePath), "gpgpusimShaders_%s/", suffix);
+   } else {
+      snprintf(filePath, sizeof(filePath), "gpgpusimShaders/");
+   }
 
    char command[400];
    snprintf(command, sizeof(command), "python3 %s/src/compiler/ptx/ptx_lower_instructions.py %s%s", mesa_root, mesa_root, filePath);
