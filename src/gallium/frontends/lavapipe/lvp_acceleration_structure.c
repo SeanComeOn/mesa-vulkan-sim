@@ -27,6 +27,8 @@
 #include "gen_rt_pack.h"
 
 #include <math.h>
+#include <string.h>
+#include <stdlib.h>
 
 #include "../util/u_debug.h"
 #include "../util/half_float.h"
@@ -37,9 +39,13 @@
 // #include "anv_private.h"
 // #include "../intel/genxml/gen125_rt_pack.h"
 #include "gpgpusim_bvh.h"
-
+#include "fp16_bbox_quantization.h"
 
 #include "gpgpusim_calls_from_mesa.h"
+
+// 全局统计变量定义
+struct fp16_bbox_stats g_fp16_bbox_stats = {0};
+int g_enable_fp16_bbox_quantization = 0;  // 默认禁用，可通过环境变量启用
 
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(lvp_acceleration_structure, base,
@@ -929,7 +935,67 @@ static void
 rtc_set_node_bounds_cb(void* nodePtr, const struct RTCBounds** bounds,
                        unsigned int childCount, void* userPtr)
 {
-   vsim_bvh_node_set_child_bounds(nodePtr, bounds, childCount);
+   if (g_enable_fp16_bbox_quantization && childCount > 0) {
+      // 创建修改后的bounds数组用于FP16量化
+      struct RTCBounds* quantized_bounds = malloc(childCount * sizeof(struct RTCBounds));
+      const struct RTCBounds** quantized_bounds_ptrs = malloc(childCount * sizeof(struct RTCBounds*));
+      
+      for (unsigned i = 0; i < childCount; i++) {
+         // 复制原始bounds
+         quantized_bounds[i] = *bounds[i];
+         
+         // 对每个bounding box应用FP16量化
+         float new_lower_x, new_upper_x, new_lower_y, new_upper_y, new_lower_z, new_upper_z;
+         
+         quantize_bbox_to_fp16_precision(
+            bounds[i]->lower_x, bounds[i]->upper_x,
+            bounds[i]->lower_y, bounds[i]->upper_y,
+            bounds[i]->lower_z, bounds[i]->upper_z,
+            &new_lower_x, &new_upper_x,
+            &new_lower_y, &new_upper_y,
+            &new_lower_z, &new_upper_z);
+         
+         // 更新量化后的bounds
+         quantized_bounds[i].lower_x = new_lower_x;
+         quantized_bounds[i].upper_x = new_upper_x;
+         quantized_bounds[i].lower_y = new_lower_y;
+         quantized_bounds[i].upper_y = new_upper_y;
+         quantized_bounds[i].lower_z = new_lower_z;
+         quantized_bounds[i].upper_z = new_upper_z;
+         
+         quantized_bounds_ptrs[i] = &quantized_bounds[i];
+         
+         // 更新统计信息
+         update_fp16_bbox_stats(
+            bounds[i]->lower_x, bounds[i]->upper_x,
+            bounds[i]->lower_y, bounds[i]->upper_y,
+            bounds[i]->lower_z, bounds[i]->upper_z,
+            new_lower_x, new_upper_x,
+            new_lower_y, new_upper_y,
+            new_lower_z, new_upper_z);
+         
+         // 可选：输出调试信息
+         if (getenv("MESA_DEBUG_FP16_BBOX")) {
+            printf("FP16 BBOX [%u]: orig=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f] -> "
+                   "quant=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f]\n", i,
+                   bounds[i]->lower_x, bounds[i]->upper_x,
+                   bounds[i]->lower_y, bounds[i]->upper_y,
+                   bounds[i]->lower_z, bounds[i]->upper_z,
+                   new_lower_x, new_upper_x,
+                   new_lower_y, new_upper_y,
+                   new_lower_z, new_upper_z);
+         }
+      }
+      
+      // 使用量化后的bounds
+      vsim_bvh_node_set_child_bounds(nodePtr, quantized_bounds_ptrs, childCount);
+      
+      free(quantized_bounds);
+      free(quantized_bounds_ptrs);
+   } else {
+      // 原始行为：直接使用原始bounds
+      vsim_bvh_node_set_child_bounds(nodePtr, bounds, childCount);
+   }
 }
 
 /* Callback to create a leaf node */
@@ -1167,6 +1233,19 @@ lvp_cpu_build_acceleration_structures(
    bool is_host_build)
 {
    printf("LVP: Building acceleration structure\n");
+   
+   // 检查是否启用FP16 bounding box量化
+   const char* env_fp16 = getenv("MESA_ENABLE_FP16_BBOX");
+   if (env_fp16 && (strcmp(env_fp16, "1") == 0 || strcmp(env_fp16, "true") == 0)) {
+      g_enable_fp16_bbox_quantization = 1;
+      printf("LVP: FP16 bounding box quantization ENABLED\n");
+      
+      // 重置统计信息
+      memset(&g_fp16_bbox_stats, 0, sizeof(g_fp16_bbox_stats));
+   } else {
+      g_enable_fp16_bbox_quantization = 0;
+   }
+   
    RTCDevice rtc = rtcNewDevice("ignore_config_files=1");
    rtcSetDeviceErrorFunction(rtc, embree_error_function, NULL);
 
@@ -1374,6 +1453,26 @@ lvp_cpu_build_acceleration_structures(
    }
 
    rtcReleaseDevice(rtc);
+   
+   // 报告FP16量化统计信息
+   if (g_enable_fp16_bbox_quantization && g_fp16_bbox_stats.total_boxes_processed > 0) {
+      printf("=== FP16 Bounding Box Quantization Statistics ===\n");
+      printf("Total boxes processed: %lu\n", g_fp16_bbox_stats.total_boxes_processed);
+      printf("Boxes expanded in X: %lu (%.2f%%)\n", 
+             g_fp16_bbox_stats.boxes_expanded_x,
+             100.0f * g_fp16_bbox_stats.boxes_expanded_x / g_fp16_bbox_stats.total_boxes_processed);
+      printf("Boxes expanded in Y: %lu (%.2f%%)\n", 
+             g_fp16_bbox_stats.boxes_expanded_y,
+             100.0f * g_fp16_bbox_stats.boxes_expanded_y / g_fp16_bbox_stats.total_boxes_processed);
+      printf("Boxes expanded in Z: %lu (%.2f%%)\n", 
+             g_fp16_bbox_stats.boxes_expanded_z,
+             100.0f * g_fp16_bbox_stats.boxes_expanded_z / g_fp16_bbox_stats.total_boxes_processed);
+      printf("Max expansion X: %.6f\n", g_fp16_bbox_stats.max_expansion_x);
+      printf("Max expansion Y: %.6f\n", g_fp16_bbox_stats.max_expansion_y);
+      printf("Max expansion Z: %.6f\n", g_fp16_bbox_stats.max_expansion_z);
+      printf("Total volume expansion: %.6f\n", g_fp16_bbox_stats.total_volume_expansion);
+      printf("================================================\n");
+   }
 
    return VK_SUCCESS;
 }
