@@ -272,7 +272,84 @@ static inline void update_fp16_bbox_stats(
     g_fp16_bbox_stats.total_volume_expansion += (new_volume - orig_volume);
 }
 
+// 50%膨胀函数：将bounding box在每个维度上膨胀50%
+static inline void expand_bbox_50_percent(
+    float orig_lower_x, float orig_upper_x,
+    float orig_lower_y, float orig_upper_y, 
+    float orig_lower_z, float orig_upper_z,
+    float* new_lower_x, float* new_upper_x,
+    float* new_lower_y, float* new_upper_y,
+    float* new_lower_z, float* new_upper_z) {
+    
+    // 对每个维度执行50%膨胀
+    // 1. 计算中心坐标 c = (min + max) / 2
+    // 2. 计算尺寸 l = max - min  
+    // 3. 计算单向膨胀量 p = l/2 * (1 + 0.5) = l/2 * 1.5 = l * 0.75
+    // 4. 更新 min = c - p, max = c + p
+    
+    // X维度
+    float center_x = (orig_lower_x + orig_upper_x) * 0.5f;
+    float size_x = orig_upper_x - orig_lower_x;
+    float expansion_x = size_x * 0.75f;  // l * 0.75 = l/2 * 1.5
+    *new_lower_x = center_x - expansion_x;
+    *new_upper_x = center_x + expansion_x;
+    
+    // Y维度
+    float center_y = (orig_lower_y + orig_upper_y) * 0.5f;
+    float size_y = orig_upper_y - orig_lower_y;
+    float expansion_y = size_y * 0.75f;
+    *new_lower_y = center_y - expansion_y;
+    *new_upper_y = center_y + expansion_y;
+    
+    // Z维度
+    float center_z = (orig_lower_z + orig_upper_z) * 0.5f;
+    float size_z = orig_upper_z - orig_lower_z;
+    float expansion_z = size_z * 0.75f;
+    *new_lower_z = center_z - expansion_z;
+    *new_upper_z = center_z + expansion_z;
+    
+    // 健全性检查：确保边界有效
+    assert(*new_lower_x <= *new_upper_x);
+    assert(*new_lower_y <= *new_upper_y);
+    assert(*new_lower_z <= *new_upper_z);
+}
+
+// 50%膨胀统计信息结构
+struct bbox_expansion_stats {
+    unsigned long total_boxes_processed;
+    float total_volume_expansion;
+    float avg_expansion_factor;
+};
+
+extern struct bbox_expansion_stats g_bbox_expansion_stats;
+
+// 50%膨胀统计函数
+static inline void update_bbox_expansion_stats(
+    float orig_lower_x, float orig_upper_x,
+    float orig_lower_y, float orig_upper_y,
+    float orig_lower_z, float orig_upper_z,
+    float new_lower_x, float new_upper_x,
+    float new_lower_y, float new_upper_y,
+    float new_lower_z, float new_upper_z) {
+    
+    g_bbox_expansion_stats.total_boxes_processed++;
+    
+    float orig_volume = (orig_upper_x - orig_lower_x) * (orig_upper_y - orig_lower_y) * (orig_upper_z - orig_lower_z);
+    float new_volume = (new_upper_x - new_lower_x) * (new_upper_y - new_lower_y) * (new_upper_z - new_lower_z);
+    
+    if (orig_volume > 0.0f) {
+        float expansion_factor = new_volume / orig_volume;
+        g_bbox_expansion_stats.avg_expansion_factor = 
+            (g_bbox_expansion_stats.avg_expansion_factor * (g_bbox_expansion_stats.total_boxes_processed - 1) + expansion_factor) / 
+            g_bbox_expansion_stats.total_boxes_processed;
+    }
+    
+    g_bbox_expansion_stats.total_volume_expansion += (new_volume - orig_volume);
+}
+
 // 启用/禁用FP16量化的全局开关
 extern int g_enable_fp16_bbox_quantization;
+// 启用/禁用50%膨胀的全局开关
+extern int g_enable_bbox_50_expansion;
 
 #endif // FP16_BBOX_QUANTIZATION_H

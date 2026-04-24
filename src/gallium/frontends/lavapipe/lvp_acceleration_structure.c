@@ -47,6 +47,9 @@
 struct fp16_bbox_stats g_fp16_bbox_stats = {0};
 int g_enable_fp16_bbox_quantization = 0;  // 默认禁用，可通过环境变量启用
 
+struct bbox_expansion_stats g_bbox_expansion_stats = {0};
+int g_enable_bbox_50_expansion = 0;  // 默认禁用，可通过环境变量启用
+
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(lvp_acceleration_structure, base,
                                VkAccelerationStructureKHR,
@@ -935,63 +938,95 @@ static void
 rtc_set_node_bounds_cb(void* nodePtr, const struct RTCBounds** bounds,
                        unsigned int childCount, void* userPtr)
 {
-   if (g_enable_fp16_bbox_quantization && childCount > 0) {
-      // 创建修改后的bounds数组用于FP16量化
-      struct RTCBounds* quantized_bounds = malloc(childCount * sizeof(struct RTCBounds));
-      const struct RTCBounds** quantized_bounds_ptrs = malloc(childCount * sizeof(struct RTCBounds*));
+   if ((g_enable_fp16_bbox_quantization || g_enable_bbox_50_expansion) && childCount > 0) {
+      // 创建修改后的bounds数组用于FP16量化或50%膨胀
+      struct RTCBounds* modified_bounds = malloc(childCount * sizeof(struct RTCBounds));
+      const struct RTCBounds** modified_bounds_ptrs = malloc(childCount * sizeof(struct RTCBounds*));
       
       for (unsigned i = 0; i < childCount; i++) {
          // 复制原始bounds
-         quantized_bounds[i] = *bounds[i];
+         modified_bounds[i] = *bounds[i];
          
-         // 对每个bounding box应用FP16量化
          float new_lower_x, new_upper_x, new_lower_y, new_upper_y, new_lower_z, new_upper_z;
          
-         quantize_bbox_to_fp16_precision(
-            bounds[i]->lower_x, bounds[i]->upper_x,
-            bounds[i]->lower_y, bounds[i]->upper_y,
-            bounds[i]->lower_z, bounds[i]->upper_z,
-            &new_lower_x, &new_upper_x,
-            &new_lower_y, &new_upper_y,
-            &new_lower_z, &new_upper_z);
-         
-         // 更新量化后的bounds
-         quantized_bounds[i].lower_x = new_lower_x;
-         quantized_bounds[i].upper_x = new_upper_x;
-         quantized_bounds[i].lower_y = new_lower_y;
-         quantized_bounds[i].upper_y = new_upper_y;
-         quantized_bounds[i].lower_z = new_lower_z;
-         quantized_bounds[i].upper_z = new_upper_z;
-         
-         quantized_bounds_ptrs[i] = &quantized_bounds[i];
-         
-         // 更新统计信息
-         update_fp16_bbox_stats(
-            bounds[i]->lower_x, bounds[i]->upper_x,
-            bounds[i]->lower_y, bounds[i]->upper_y,
-            bounds[i]->lower_z, bounds[i]->upper_z,
-            new_lower_x, new_upper_x,
-            new_lower_y, new_upper_y,
-            new_lower_z, new_upper_z);
-         
-         // 可选：输出调试信息
-         if (getenv("MESA_DEBUG_FP16_BBOX")) {
-            printf("FP16 BBOX [%u]: orig=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f] -> "
-                   "quant=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f]\n", i,
-                   bounds[i]->lower_x, bounds[i]->upper_x,
-                   bounds[i]->lower_y, bounds[i]->upper_y,
-                   bounds[i]->lower_z, bounds[i]->upper_z,
-                   new_lower_x, new_upper_x,
-                   new_lower_y, new_upper_y,
-                   new_lower_z, new_upper_z);
+         if (g_enable_bbox_50_expansion) {
+            // 执行50%膨胀
+            expand_bbox_50_percent(
+               bounds[i]->lower_x, bounds[i]->upper_x,
+               bounds[i]->lower_y, bounds[i]->upper_y,
+               bounds[i]->lower_z, bounds[i]->upper_z,
+               &new_lower_x, &new_upper_x,
+               &new_lower_y, &new_upper_y,
+               &new_lower_z, &new_upper_z);
+            
+            // 更新50%膨胀统计信息
+            update_bbox_expansion_stats(
+               bounds[i]->lower_x, bounds[i]->upper_x,
+               bounds[i]->lower_y, bounds[i]->upper_y,
+               bounds[i]->lower_z, bounds[i]->upper_z,
+               new_lower_x, new_upper_x,
+               new_lower_y, new_upper_y,
+               new_lower_z, new_upper_z);
+            
+            // 可选：输出调试信息
+            if (getenv("MESA_DEBUG_BBOX_EXPANSION")) {
+               printf("BBOX 50%% EXPANSION [%u]: orig=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f] -> "
+                      "expanded=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f]\n", i,
+                      bounds[i]->lower_x, bounds[i]->upper_x,
+                      bounds[i]->lower_y, bounds[i]->upper_y,
+                      bounds[i]->lower_z, bounds[i]->upper_z,
+                      new_lower_x, new_upper_x,
+                      new_lower_y, new_upper_y,
+                      new_lower_z, new_upper_z);
+            }
+         } else if (g_enable_fp16_bbox_quantization) {
+            // 对每个bounding box应用FP16量化
+            quantize_bbox_to_fp16_precision(
+               bounds[i]->lower_x, bounds[i]->upper_x,
+               bounds[i]->lower_y, bounds[i]->upper_y,
+               bounds[i]->lower_z, bounds[i]->upper_z,
+               &new_lower_x, &new_upper_x,
+               &new_lower_y, &new_upper_y,
+               &new_lower_z, &new_upper_z);
+            
+            // 更新FP16量化统计信息
+            update_fp16_bbox_stats(
+               bounds[i]->lower_x, bounds[i]->upper_x,
+               bounds[i]->lower_y, bounds[i]->upper_y,
+               bounds[i]->lower_z, bounds[i]->upper_z,
+               new_lower_x, new_upper_x,
+               new_lower_y, new_upper_y,
+               new_lower_z, new_upper_z);
+            
+            // 可选：输出调试信息
+            if (getenv("MESA_DEBUG_FP16_BBOX")) {
+               printf("FP16 BBOX [%u]: orig=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f] -> "
+                      "quant=[%.6f,%.6f]x[%.6f,%.6f]x[%.6f,%.6f]\n", i,
+                      bounds[i]->lower_x, bounds[i]->upper_x,
+                      bounds[i]->lower_y, bounds[i]->upper_y,
+                      bounds[i]->lower_z, bounds[i]->upper_z,
+                      new_lower_x, new_upper_x,
+                      new_lower_y, new_upper_y,
+                      new_lower_z, new_upper_z);
+            }
          }
+         
+         // 更新修改后的bounds
+         modified_bounds[i].lower_x = new_lower_x;
+         modified_bounds[i].upper_x = new_upper_x;
+         modified_bounds[i].lower_y = new_lower_y;
+         modified_bounds[i].upper_y = new_upper_y;
+         modified_bounds[i].lower_z = new_lower_z;
+         modified_bounds[i].upper_z = new_upper_z;
+         
+         modified_bounds_ptrs[i] = &modified_bounds[i];
       }
       
-      // 使用量化后的bounds
-      vsim_bvh_node_set_child_bounds(nodePtr, quantized_bounds_ptrs, childCount);
+      // 使用修改后的bounds
+      vsim_bvh_node_set_child_bounds(nodePtr, modified_bounds_ptrs, childCount);
       
-      free(quantized_bounds);
-      free(quantized_bounds_ptrs);
+      free(modified_bounds);
+      free(modified_bounds_ptrs);
    } else {
       // 原始行为：直接使用原始bounds
       vsim_bvh_node_set_child_bounds(nodePtr, bounds, childCount);
@@ -1246,6 +1281,24 @@ lvp_cpu_build_acceleration_structures(
       g_enable_fp16_bbox_quantization = 0;
    }
    
+   // 检查是否启用50%膨胀
+   const char* env_expansion = getenv("MESA_ENABLE_BBOX_50_EXPANSION");
+   if (env_expansion && (strcmp(env_expansion, "1") == 0 || strcmp(env_expansion, "true") == 0)) {
+      g_enable_bbox_50_expansion = 1;
+      printf("LVP: Bounding box 50%% expansion ENABLED\n");
+      
+      // 重置统计信息
+      memset(&g_bbox_expansion_stats, 0, sizeof(g_bbox_expansion_stats));
+      g_bbox_expansion_stats.avg_expansion_factor = 1.0f;  // 初始值
+   } else {
+      g_enable_bbox_50_expansion = 0;
+   }
+   
+   // 如果同时启用了FP16量化和50%膨胀，50%膨胀优先
+   if (g_enable_fp16_bbox_quantization && g_enable_bbox_50_expansion) {
+      printf("LVP: WARNING: Both FP16 quantization and 50%% expansion are enabled. 50%% expansion takes priority.\n");
+   }
+   
    RTCDevice rtc = rtcNewDevice("ignore_config_files=1");
    rtcSetDeviceErrorFunction(rtc, embree_error_function, NULL);
 
@@ -1472,6 +1525,16 @@ lvp_cpu_build_acceleration_structures(
       printf("Max expansion Z: %.6f\n", g_fp16_bbox_stats.max_expansion_z);
       printf("Total volume expansion: %.6f\n", g_fp16_bbox_stats.total_volume_expansion);
       printf("================================================\n");
+   }
+   
+   // 报告50%膨胀统计信息
+   if (g_enable_bbox_50_expansion && g_bbox_expansion_stats.total_boxes_processed > 0) {
+      printf("=== Bounding Box 50%% Expansion Statistics ===\n");
+      printf("Total boxes processed: %lu\n", g_bbox_expansion_stats.total_boxes_processed);
+      printf("Average expansion factor: %.2fx\n", g_bbox_expansion_stats.avg_expansion_factor);
+      printf("Total volume expansion: %.6f\n", g_bbox_expansion_stats.total_volume_expansion);
+      printf("Theoretical expansion factor (50%% per dimension): %.2fx\n", 1.5f * 1.5f * 1.5f);
+      printf("==============================================\n");
    }
 
    return VK_SUCCESS;
