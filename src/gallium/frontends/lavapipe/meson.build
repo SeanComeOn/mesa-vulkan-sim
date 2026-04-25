@@ -1,10 +1,10 @@
 embree_lib = 'embree3'
-embree_root_dir = '/home/chenzhuoxun/Project/gpu_rt_prj_root/vulkan-sim-root/embree-3.13.4.x86_64.linux'
+embree_rel_dir = '../../../../../embree-3.13.4.x86_64.linux'
+embree_root_dir = meson.project_source_root() / '..' / 'embree-3.13.4.x86_64.linux'
 embree_lib_dir = embree_root_dir + '/lib'
-embree_header_dir = embree_root_dir + '/include'
 dep_embree = declare_dependency(
     link_args : ['-L' + embree_lib_dir, '-l' + embree_lib],
-    include_directories : include_directories(embree_header_dir))
+    include_directories : include_directories(embree_rel_dir + '/include'))
 
 gpgpusim_lib = 'cudart'
 gpgpusim_lib_dir = '/home/lucy/sim/vulkan-simulator/gpgpu-sim_emerald/lib/gcc-5.5.0/cuda-10000/release'
